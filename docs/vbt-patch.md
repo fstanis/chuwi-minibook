@@ -87,7 +87,8 @@ guaranteed stale, so this is the more likely cause. Select the new rate in
 display settings and the artifacts should clear.
 
 Only if the artifacts persist while running at the patched rate does the panel
-not support it -- revert and try a lower value:
+not support it -- revert and try a lower value, or 90 Hz with a shorter
+vertical front porch (see below):
 
 ```
 sudo update-vbt-clock --revert
@@ -116,6 +117,38 @@ If the display does not come up at all after a reboot, the kernel falls back to
 the BIOS VBT (50 Hz) automatically when the firmware file is missing or corrupt.
 Revert from a TTY or recovery boot with `sudo update-vbt-clock --revert`.
 
+### Shorter vertical front porch
+
+`update-vbt-clock 90` reaches 90 Hz by raising only the pixel clock. The stock
+timing has a long vertical blanking interval (239 lines, 205 of them front
+porch), so much of that clock is spent on blanking. Shortening the vertical
+front porch reaches the same refresh rate with a lower pixel clock, and so a
+lower DSI link rate (pixel clock × 24 bits / 4 lanes):
+
+| Command                        | vtotal | Pixel clock | DSI per lane |
+| ------------------------------ | ------ | ----------- | ------------ |
+| `update-vbt-clock 90`          | 2159   | 246385 kHz  | ~1478 Mbit/s |
+| `update-vbt-clock 90 --vfp 41` | 1995   | 227669 kHz  | ~1366 Mbit/s |
+
+If 90 Hz shows artifacts on your unit, this is worth a try before going lower:
+
+```
+sudo update-vbt-clock --revert
+sudo update-vbt-clock 90 --vfp 41
+```
+
+The mode string in the verify step then reads:
+
+```
+"1200x1920": 90 227669 1200 1240 1252 1268 1920 1961 1963 1995 ...
+```
+
+This timing has been tested on one N100 unit (BIOS DNN20 V2.13), through
+reboots and suspend/resume cycles. Change only the vertical front porch: on the
+same unit, timings that also changed the horizontal values (CVT reduced
+blanking, and the CRU preset used on Windows) showed roughly half the image with
+stripes.
+
 ______________________________________________________________________
 
 ## How it works
@@ -135,7 +168,9 @@ refresh = pixel_clock / (htotal * vtotal)
 
 For this panel, htotal = 1268 and vtotal = 2159 (fixed by the panel's blanking
 intervals). Changing the pixel clock from ~137 MHz (50 Hz) to ~246 MHz (90 Hz)
-changes the refresh rate without altering resolution or blanking.
+changes the refresh rate without altering resolution or blanking. `--vfp`
+shortens the vertical front porch, and with it vtotal, so a given rate needs a
+lower pixel clock.
 
 The tool recalculates the VBT checksum after patching.
 
@@ -159,6 +194,7 @@ Options:
 | ------------------ | ------------------------------------------------------- |
 | `--hz <rate>`      | Set refresh rate (calculates pixel clock automatically) |
 | `--clock <kHz>`    | Set pixel clock directly                                |
+| `--vfp <lines>`    | Set vertical front porch (shortens vtotal)              |
 | `--rotation <0-3>` | MIPI panel rotation (0=0, 1=90, 2=180, 3=270)           |
 | `--panel-on <ms>`  | Panel power-on delay                                    |
 | `--panel-off <ms>` | Panel power-off delay                                   |
@@ -175,7 +211,8 @@ panel timing parameters.
 The `update-vbt-clock` script automates the full workflow:
 
 1. Reads the current VBT from `/sys/kernel/debug/dri/0000:00:02.0/i915_vbt`
-1. Runs `vbt_patch --hz <rate>` to produce a patched copy
+1. Runs `vbt_patch --hz <rate>` (with `--vfp <lines>` if given) to produce a
+   patched copy
 1. Installs the patched VBT to `/lib/firmware/vbt`
 1. Registers `/lib/firmware/vbt` with the initramfs generator (`FILES` in
    `mkinitcpio.conf`, a dracut drop-in, or an initramfs-tools hook) so it is
