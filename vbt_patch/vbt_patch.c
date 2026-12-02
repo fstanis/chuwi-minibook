@@ -21,6 +21,7 @@ typedef uint64_t u64;
 struct patch_opts {
 	int clock;
 	int hz;
+	int vfp;
 	int rotation;
 	int panel_on;
 	int panel_off;
@@ -166,6 +167,7 @@ static void print_dtd(const struct vbt_ctx *ctx)
 	printf("  hdisplay: %u, vdisplay: %u\n", dtd->hactive, dtd->vactive);
 	printf("  htotal: %u, vtotal: %u\n",
 	       dtd->hactive + dtd->hblank, dtd->vactive + dtd->vblank);
+	printf("  vfront_porch: %u\n", dtd->vfront_porch);
 	printf("  pixel_clock: %u kHz\n", dtd->pixel_clock);
 	printf("  refresh: %.2f Hz\n", dtd_hz(dtd));
 }
@@ -221,6 +223,34 @@ static int patch_clock(const struct vbt_ctx *ctx, int clock)
 	return 1;
 }
 
+static int vfp_is_valid(const struct generic_dtd_entry *dtd, int vfp)
+{
+	if (vfp < 1 || vfp > UINT16_MAX) {
+		return 0;
+	}
+
+	return dtd->vblank - dtd->vfront_porch + vfp <= UINT16_MAX;
+}
+
+static int patch_vfp(const struct vbt_ctx *ctx, int vfp)
+{
+	struct generic_dtd_entry *dtd =
+		(struct generic_dtd_entry *)&ctx->gdtd->dtd[ctx->panel];
+	uint32_t old_vfp = dtd->vfront_porch;
+	uint32_t old_vtotal = dtd->vactive + dtd->vblank;
+
+	if (!vfp_is_valid(dtd, vfp)) {
+		fprintf(stderr, "Invalid vertical front porch: %d\n", vfp);
+		return -1;
+	}
+
+	dtd->vblank = dtd->vblank - old_vfp + vfp;
+	dtd->vfront_porch = vfp;
+	printf("Patching vfront_porch: %u → %d lines (vtotal %u → %u)\n",
+	       old_vfp, vfp, old_vtotal, dtd->vactive + dtd->vblank);
+	return 1;
+}
+
 static int patch_rotation(const struct vbt_ctx *ctx, int rotation)
 {
 	struct mipi_config *cfg =
@@ -248,6 +278,13 @@ static int patch_pps_field(void *field, const char *name, int ms)
 static int apply_patches(struct vbt_ctx *ctx, struct patch_opts *opts)
 {
 	int changed = 0;
+
+	if (opts->vfp >= 0 && ctx->gdtd) {
+		if (patch_vfp(ctx, opts->vfp) < 0) {
+			return -1;
+		}
+		changed++;
+	}
 
 	if (opts->hz > 0 && ctx->gdtd) {
 		opts->clock = resolve_hz_to_clock(ctx, opts->hz);
@@ -324,7 +361,7 @@ static int init_ctx(struct vbt_ctx *ctx)
 static struct patch_opts parse_args(int argc, char **argv)
 {
 	struct patch_opts opts = {
-		.clock = -1, .hz = -1, .rotation = -1,
+		.clock = -1, .hz = -1, .vfp = -1, .rotation = -1,
 		.panel_on = -1, .panel_off = -1,
 		.bl_on = -1, .bl_off = -1, .cycle = -1,
 		.input = NULL, .output = NULL,
@@ -333,6 +370,7 @@ static struct patch_opts parse_args(int argc, char **argv)
 	static struct option long_opts[] = {
 		{"clock",     required_argument, NULL, 'c'},
 		{"hz",        required_argument, NULL, 'f'},
+		{"vfp",       required_argument, NULL, 'v'},
 		{"rotation",  required_argument, NULL, 'r'},
 		{"panel-on",  required_argument, NULL, 'O'},
 		{"panel-off", required_argument, NULL, 'F'},
@@ -354,6 +392,7 @@ static struct patch_opts parse_args(int argc, char **argv)
 		switch (ch) {
 		case 'c': opts.clock = atoi(optarg); break;
 		case 'f': opts.hz = atoi(optarg); break;
+		case 'v': opts.vfp = atoi(optarg); break;
 		case 'r': opts.rotation = atoi(optarg); break;
 		case 'O': opts.panel_on = atoi(optarg); break;
 		case 'F': opts.panel_off = atoi(optarg); break;
@@ -373,7 +412,8 @@ static struct patch_opts parse_args(int argc, char **argv)
 
 static int has_patches(const struct patch_opts *opts)
 {
-	return opts->clock > 0 || opts->hz > 0 || opts->rotation >= 0 ||
+	return opts->clock > 0 || opts->hz > 0 || opts->vfp >= 0 ||
+	       opts->rotation >= 0 ||
 	       opts->panel_on >= 0 || opts->panel_off >= 0 ||
 	       opts->bl_on >= 0 || opts->bl_off >= 0 || opts->cycle >= 0;
 }
@@ -388,6 +428,8 @@ static void usage(const char *prog)
 		"DTD options (Block 58):\n"
 		"  --clock <kHz>       Set pixel clock (determines refresh rate)\n"
 		"  --hz <rate>         Set refresh rate (calculates clock automatically)\n"
+		"  --vfp <lines>       Set vertical front porch (shortens vtotal;\n"
+		"                      --hz then needs a lower clock)\n"
 		"\n"
 		"MIPI options (Block 52):\n"
 		"  --rotation <0-3>    Panel rotation (0=0°, 1=90°, 2=180°, 3=270°)\n"
@@ -432,6 +474,10 @@ int main(int argc, char **argv)
 	}
 
 	int changed = apply_patches(&ctx, &opts);
+	if (changed < 0) {
+		free(ctx.data);
+		return 1;
+	}
 	if (changed == 0) {
 		printf("No changes to write.\n");
 		free(ctx.data);

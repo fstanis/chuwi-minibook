@@ -16,6 +16,8 @@ readonly LIMINE_CONF="/etc/default/limine"
 readonly GRUB_CONF="/etc/default/grub"
 
 SYS_VBT=""
+FRAMERATE=""
+VFP=""
 BOOTLOADER=""
 INITRAMFS=""
 
@@ -84,7 +86,12 @@ patch_vbt() {
   output_vbt="$(mktemp)"
   cp "${SYS_VBT}" "${input_vbt}"
 
-  "${VBT_TOOL}" "${input_vbt}" --hz "${framerate}" "${output_vbt}"
+  local -a patch_args=(--hz "${framerate}")
+  if [[ -n "${VFP}" ]]; then
+    patch_args+=(--vfp "${VFP}")
+  fi
+
+  "${VBT_TOOL}" "${input_vbt}" "${patch_args[@]}" "${output_vbt}"
   rm -f "${input_vbt}"
 
   install -Dm644 "${output_vbt}" "${FIRMWARE_VBT}"
@@ -201,9 +208,23 @@ revert() {
 }
 
 usage() {
-  echo "Usage: $0 <framerate>"
+  echo "Usage: $0 <framerate> [--vfp <lines>]"
   echo "       $0 --revert"
   exit 1
+}
+
+parse_args() {
+  if (( $# != 1 && $# != 3 )); then
+    usage
+  fi
+  FRAMERATE="$1"
+  if (( $# == 1 )); then
+    return
+  fi
+  if [[ "$2" != "--vfp" ]]; then
+    usage
+  fi
+  VFP="$3"
 }
 
 main() {
@@ -214,7 +235,7 @@ main() {
     return
   fi
 
-  (( $# == 1 )) || usage
+  parse_args "$@"
 
   find_sys_vbt
   detect_bootloader
@@ -222,7 +243,7 @@ main() {
   echo "Detected: bootloader=${BOOTLOADER}, initramfs=${INITRAMFS}, vbt=${SYS_VBT}"
 
   build_vbt_tool
-  patch_vbt "$1"
+  patch_vbt "${FRAMERATE}"
   update_initramfs_conf
   update_cmdline
   rebuild
