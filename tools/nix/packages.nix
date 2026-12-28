@@ -6,12 +6,12 @@
 let
   inherit (pkgs) lib stdenv stdenvNoCC;
   kernel = linuxPackages.kernel;
+  kernelModuleMakeFlags = linuxPackages.kernelModuleMakeFlags or kernel.commonMakeFlags or [ ];
 
   mkKernelModule =
     {
       pname,
       src,
-      moduleName ? pname,
       version ? "1.0",
     }:
     stdenv.mkDerivation {
@@ -24,18 +24,18 @@ let
       ];
       dontConfigure = true;
 
-      buildPhase = ''
-        runHook preBuild
-        make -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build M=$PWD modules
-        runHook postBuild
+      makeFlags = kernelModuleMakeFlags ++ [
+        "-C"
+        "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
+        "INSTALL_MOD_PATH=${placeholder "out"}"
+      ];
+
+      preBuild = ''
+        makeFlagsArray+=("M=$PWD")
       '';
 
-      installPhase = ''
-        runHook preInstall
-        install -D -m 0644 ${moduleName}.ko \
-          $out/lib/modules/${kernel.modDirVersion}/extra/${moduleName}.ko
-        runHook postInstall
-      '';
+      buildFlags = [ "modules" ];
+      installTargets = [ "modules_install" ];
 
       meta = {
         description = "${pname} kernel module for the CHUWI MiniBook X";
@@ -88,18 +88,18 @@ let
     ];
     dontConfigure = true;
 
-    buildPhase = ''
-      runHook preBuild
-      make -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build M=$PWD modules
-      runHook postBuild
+    makeFlags = kernelModuleMakeFlags ++ [
+      "-C"
+      "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
+      "INSTALL_MOD_PATH=${placeholder "out"}"
+    ];
+
+    preBuild = ''
+      makeFlagsArray+=("M=$PWD")
     '';
 
-    installPhase = ''
-      runHook preInstall
-      install -D -m 0644 goodix_ts.ko \
-        $out/lib/modules/${kernel.modDirVersion}/extra/goodix_ts.ko
-      runHook postInstall
-    '';
+    buildFlags = [ "modules" ];
+    installTargets = [ "modules_install" ];
 
     meta = {
       description = "Patched Goodix touchscreen module for the CHUWI MiniBook X";
